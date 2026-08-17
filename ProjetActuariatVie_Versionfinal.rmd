@@ -1,0 +1,527 @@
+---
+title: "Projet d'Actuariat Vie"
+author: "Groupe XX"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+---
+
+```{r setup, include=FALSE}
+required_packages <- c("dplyr","ggplot2","knitr","tidyr","StMoMo")
+
+for(pkg in required_packages){
+  if(!require(pkg, character.only = TRUE)){
+    install.packages(pkg, repos="https://cloud.r-project.org")
+    library(pkg, character.only=TRUE)
+  }
+}
+
+knitr::opts_chunk$set(echo=TRUE, warning=FALSE, message=FALSE)
+```
+
+# 1 Introduction
+
+L'objectif de ce projet est d'étudier la mortalité danoise à partir des données du Human Mortality Database (HMD).
+
+L'étude comporte :
+
+* l'estimation des taux de mortalité ;
+* la construction d'une table actuarielle ;
+* le calcul de primes pures ;
+* la tarification de contrats retraite et décès.
+
+# 2 Présentation des données HMD
+
+## Importation
+
+```{r}
+deaths <- read.table(
+  "Deaths_1x1.txt",
+  header = TRUE,
+  skip = 2,
+  stringsAsFactors = FALSE
+)
+#chargement de table de deaths qui fournit des donnés de mortalité 
+expo <- read.table(
+  "Exposures_1x1.txt",
+  header = TRUE,
+  skip = 2,
+  stringsAsFactors = FALSE
+)
+#chargement de fichier qui contient les expositions au risque
+
+deaths$Age <- suppressWarnings(as.numeric(deaths$Age))
+expo$Age   <- suppressWarnings(as.numeric(expo$Age))
+#convertir la colonne agede character vers numeric et supprimer les 110+ qui est convertit en NA 
+
+deaths <- deaths[!is.na(deaths$Age), ]
+expo   <- expo[!is.na(expo$Age), ]
+#supprimer tout les valeurs manquante dans age 
+
+head(deaths)
+head(expo)
+#Afficher 6 premiers lignes de table death et expro
+```
+
+## Dimensions
+
+```{r}
+dim(deaths)
+dim(expo)
+#afficher dimmension de des tables
+```
+
+## Années observées
+
+```{r}
+range(deaths$Year)
+#retourne années min et max dans la table deaths
+```
+
+## Ages observés
+
+```{r}
+range(deaths$Age)
+#retourne age min et age max dans la table de deaths
+```
+
+# 3 Estimation des taux de mortalité 2016
+
+## Sélection de l'année 2016
+
+```{r}
+D2016 <- deaths %>% filter(Year==2016)
+E2016 <- expo %>% filter(Year==2016)
+#filtrer les données pour garder l'année 2016
+mort2016 <- data.frame(
+  Age = D2016$Age,
+
+  D_total = as.numeric(D2016$Total),
+  E_total = as.numeric(E2016$Total),
+
+  D_m = as.numeric(D2016$Male),
+  D_f = as.numeric(D2016$Female),
+
+  E_m = as.numeric(E2016$Male),
+  E_f = as.numeric(E2016$Female)
+  #convertir les colonnes en numerique
+)
+#créer nouvelle tableau qui regroupe déces et exposistions pour 2016
+mort2016$m_total <- mort2016$D_total / mort2016$E_total
+mort2016$m_m     <- mort2016$D_m / mort2016$E_m
+mort2016$m_f     <- mort2016$D_f / mort2016$E_f
+```
+
+## 3.1 Maximum de vraisemblance
+
+Sous l'hypothèse :
+
+$$D_x \sim \text{Poisson}(E_x \, m_x)$$
+
+l'estimateur du maximum de vraisemblance est :
+
+$$\hat{m}_x = \frac{D_x}{E_x}$$
+
+## 3.2 Intervalles de confiance à 99 %
+
+```{r}
+z <- qnorm(0.995) #retourne quantile 99.5% de la loi normale standard
+z
+
+mort2016$se_total <- sqrt(mort2016$D_total / (mort2016$E_total^2))
+#calculer l'ecart-type du taux de mortalité sous hypothese de poisson 
+
+mort2016$IC_inf <- pmax(mort2016$m_total - z*mort2016$se_total, 0)
+#calculer la borne inferieure le l'intervale de confinace qui doit etre prositive
+mort2016$IC_sup <- mort2016$m_total + z*mort2016$se_total
+#Calculer la borne superieure de l'intervaele de confinace  
+
+knitr::kable(head(mort2016, 10))
+#afficher les 10 premieres lignes
+```
+
+## 3.3 Graphiques
+
+### Taux de mortalité
+
+```{r}
+mort_long <- mort2016 %>%
+  select(Age, m_total, m_m, m_f) %>% #garder uniquement les 4 colonnes age,m_total, m_m, m_f
+  pivot_longer(cols=c(m_total,m_m,m_f),#convertir de format large en long
+               names_to="Type",
+               values_to="mx")
+
+ggplot(mort_long, aes(Age, mx, color=Type)) +
+  geom_line(size=1) +
+  scale_y_log10() +
+  labs(title="Mortalité 2016 (Total + Homme + Femme)",
+       y="taux de mortalité")
+#visualiser les courbes de taux de mortalité (total, femme, homme)
+```
+### Interpretation
+
+La mortalité est relativement élevée durant la première année de vie, puis elle diminue fortement pendant l'enfance. À partir de l'âge adulte, elle augmente progressivement et devient très importante aux âges élevés. .
+
+### Intervalles de confiance
+
+```{r}
+ggplot(mort2016, aes(Age, m_total)) +
+  geom_line() #trace courbe centrale m_total en fonction de l'age+
+  geom_ribbon(
+    aes(ymin = IC_inf, ymax = IC_sup),
+    alpha = 0.2
+  ) #Trace un ruban coloré entre les bornes inférieure et supérieure de l'IC+
+  scale_y_log10()# Axe Y logarithmique pour visualiser taux de mortalité sur tous les ages+
+  labs(title = "IC 99 %")
+```
+### Interpretation
+
+Les intervalles de confiance sont relativement étroits aux âges où le nombre d'observations est important, ce qui traduit une bonne précision des estimations. En revanche, ils deviennent plus larges aux âges très élevés car les effectifs observés sont plus faibles. L'incertitude sur les taux de mortalité est donc plus importante pour les personnes très âgées.
+
+### Log mortalité
+
+```{r}
+ggplot(mort2016, aes(Age, log(m_total))) +
+  geom_line() +
+  labs(title = "Log des taux de mortalité")
+# trace simplement la courbe des log-taux de mortalité en fonction de l'age
+```
+
+### Interprétation
+
+Les taux de mortalité sont élevés aux très jeunes âges puis diminuent rapidement. Ils augmentent ensuite de façon quasi exponentielle à partir des âges adultes, conformément à la loi de Gompertz.
+
+# 4 Construction de la table actuarielle
+
+## Probabilité annuelle de décès
+
+```{r}
+mort2016$qx <- 1 - exp(-mort2016$m_total)#calcule la probabilité de déces dans l'année 2016 à partie de moralité central mx
+```
+
+## Survivants
+La table de survie est construite par récurrence. En notant $l_x$ 
+le nombre de survivants à l'âge exact $x$, on a :
+
+$$l_{x+1} = l_x \times p_x = l_x \times (1 - q_x)$$
+
+avec $l_0 = 100\,000$ par convention.
+```{r}
+lx    <- numeric(nrow(mort2016)) #creer vecteur de zero de la meme longueur que mort2016
+lx[1] <- 100000 #on part d'une cohorte fictive de 100 000 individus à l'âge 0. C'est une convention universelle en démographie.
+
+for(i in 2:length(lx)){
+  lx[i] <- lx[i-1] * (1 - mort2016$qx[i-1])
+}
+
+mort2016$lx <- lx #Rattache le vecteur calculé au data frame.
+```
+
+## Décès
+On définit $d_x$ comme le nombre de décès entre l'âge $x$ et $x+1$ :
+
+$$d_x = l_x \times q_x$$
+
+avec $\sum_{x=0}^{\omega} d_x = l_0 = 100\,000$.
+```{r}
+mort2016$dx <- mort2016$lx * mort2016$qx #calcule le nombre de decés dans la table de mortalité
+```
+
+## Espérance de vie
+$$T_x = \sum_{t=x}^{\omega} l_t = T_{x+1} + l_x$$
+$$e_x = \frac{T_x}{l_x}$$
+
+```{r}
+n     <- nrow(mort2016)
+Tx    <- numeric(n)#nombre total d'années vecues
+Tx[n] <- mort2016$lx[n]#initialise le dernier age 109
+
+for(i in (n-1):1){
+  Tx[i] <- Tx[i+1] + mort2016$lx[i]
+}
+
+mort2016$Tx <- Tx
+mort2016$ex <- mort2016$Tx / mort2016$lx#calcule esperance de vie residuelle ( le nombre moyen d'années restant à vivre pour un individu ayant atteint l'âge x)
+```
+
+```{r}
+knitr::kable(
+  head(mort2016[, c("Age", "lx", "dx", "ex")], 15)
+)#afficher les 4 colonnes et 15 premières lignes 
+```
+## Graphiques des fonctions de la table
+
+```{r graphiques_table}
+par(mfrow = c(1, 3))
+
+# Courbe lx — Survivants
+plot(mort2016$Age, mort2016$lx,
+     type = "l", col = "steelblue", lwd = 2,
+     main = "Survivants lx",
+     xlab = "Âge", ylab = "lx")
+grid()
+
+# Courbe dx — Décès
+plot(mort2016$Age, mort2016$dx,
+     type = "l", col = "firebrick", lwd = 2,
+     main = "Décès dx",
+     xlab = "Âge", ylab = "dx")
+grid()
+
+# Courbe ex — Espérance de vie
+plot(mort2016$Age, mort2016$ex,
+     type = "l", col = "darkgreen", lwd = 2,
+     main = "Espérance de vie ex",
+     xlab = "Âge", ylab = "ex (années)")
+grid()
+
+par(mfrow = c(1, 1))
+```
+### Interpretation
+
+Courbe des survivants lx:Le nombre de survivants diminue progressivement avec l'âge. La diminution est faible aux jeunes âges car la mortalité est limitée, puis elle devient plus marquée aux âges avancés.
+Courbe des décès dx:Le nombre annuel de décès reste faible aux jeunes âges puis augmente progressivement. Un pic apparaît généralement aux âges élevés, où le risque de décès devient important
+Courbe de l'espérance de vie ex:L'espérance de vie résiduelle diminue avec l'âge. Un individu jeune peut espérer vivre encore de nombreuses années, tandis que le nombre moyen d'années restantes diminue progressivement lorsqu'il avance en âge.
+
+### Espérance de vie à 60 ans
+
+```{r}
+mort2016 %>%
+  dplyr::filter(Age == 60) %>% #filtre l'age de 60 ans 
+  dplyr::select(Age, ex)#afficher les colonnes age et ex
+
+```
+
+### Interpretation
+
+L'espérance de vie à 60 ans est 24 représente le nombre moyen d'années qu'une personne âgée de 60 ans peut encore espérer vivre.
+
+# Hypotheses
+
+```{r}
+i <- 0.02 #Taux d'interet
+v <- 1/(1+i)# facteur d'actualisation
+
+age_s <- 40 #l'age de souscription 
+age_r <- 65 #l'age de retaite: debut de versement des prestations
+K <- 100000 #Capital de decés
+R <- 1000#rente annuelle (Montant de la rente viagère versée chaque année à partir de 65)
+duree <- 25 #durée de cotisation
+```
+
+# 5 Contrat retraite
+
+## 5.1 Valeur actuelle probable des prestations
+
+$$\text{VAP\_ret} = \sum_{k=0}^{25} R \cdot \frac{l_{40+k}}{l_{40}} \cdot v^k 
+= R \cdot \ddot{a}_{40:\overline{25}|}$$
+```{r}
+i0 <- which(mort2016$Age==age_s)#selectionner les lignes a partir de l'age 40
+
+VAP_ret <- 0
+
+for(k in 0:(age_r-age_s)){
+  VAP_ret <- VAP_ret +
+    R * (mort2016$lx[i0+k]/mort2016$lx[i0]) * v^k
+}
+
+VAP_ret
+#calculer valeur actuelle probable d'une rente versé pendant la periode de cotisation
+```
+
+### Interprétation
+
+Cette valeur représente le coût actuariel moyen de la rente viagère.
+
+## 5.2 Prime pure
+
+$$\pi = \frac{\text{VAP\_ret}}{\ddot{a}_{40:\overline{25}|}} 
+= \frac{\sum_{k=0}^{25} R \cdot \frac{l_{40+k}}{l_{40}} \cdot v^k}
+       {\sum_{k=0}^{24} \frac{l_{40+k}}{l_{40}} \cdot v^k}$$
+```{r}
+VAP_ann <- 0
+
+for(k in 0:(age_r-age_s-1)){
+  VAP_ann <- VAP_ann +
+    (mort2016$lx[i0+k]/mort2016$lx[i0]) * v^k
+}
+#calcule de rente anticipé a partir de l'age 40 d'une durée de 25 ans
+
+prime_ret <- VAP_ret / VAP_ann
+
+prime_ret
+#Calculer prime de retaite
+```
+
+# 6 Contrat décès
+
+## 6.1 Valeur actuelle probable des prestations
+
+$$\text{VAP\_dec} = K \cdot A^1_{40:\overline{25}|} 
+= \sum_{k=0}^{24} K \cdot \frac{d_{40+k}}{l_{40}} \cdot v^{k+1}$$
+
+```{r}
+VAP_dec <- 0
+
+for(k in 0:(duree-1)){
+  VAP_dec <- VAP_dec +
+    K * (mort2016$lx[i0+k]-mort2016$lx[i0+k+1])/
+    mort2016$lx[i0] * v^(k+1)
+}
+
+
+VAP_dec
+#calcule VAP d'un capital de deces versé en cas de deces pendant la periode de cotisation
+```
+
+### Interprétation
+
+Cette valeur représente le coût actuariel moyen de la garantie décès.
+
+## 6.2 Prime pure
+
+$$\pi_{\text{décès}} = \frac{K \cdot A^1_{40:\overline{25}|}}
+{\ddot{a}_{40:\overline{25}|}} = \frac{\text{VAP\_dec}}{\text{VAP\_ann\_dec}}$$
+```{r}
+VAP_ann_dec <- 0
+
+for(k in 0:(duree-1)){
+  VAP_ann_dec <- VAP_ann_dec +
+    (mort2016$lx[i0+k]/mort2016$lx[i0]) * v^k
+}
+
+prime_deces <- VAP_dec / VAP_ann_dec
+
+
+prime_deces
+#calculer prime annuelle pure du contrat de déces 
+```
+
+# 7 Proposition de tarification
+
+## Chargements
+
+On applique un chargement de frais de gestion de 10 % et une marge de sécurité de 5 %, valeurs courantes en assurance vie pour un portefeuille de particuliers.
+
+```{r}
+frais <- 0.10
+marge <- 0.05
+```
+
+## Prime retraite
+
+```{r}
+prime_com_ret <- prime_ret * (1 + frais + marge) 
+```
+
+## Prime décès
+
+```{r}
+prime_com_dec <- prime_deces * (1 + frais + marge)
+```
+
+## Tableau récapitulatif
+
+```{r}
+tarif <- data.frame(
+  Produit          = c("Retraite", "Décès"),
+  PrimePure        = c(prime_ret, prime_deces),
+  PrimeCommerciale = c(prime_com_ret, prime_com_dec)
+)
+
+knitr::kable(tarif)
+```
+
+# 8 Utilisation du package StMoMo
+
+## Construction des matrices historiques
+
+```{r}
+ages  <- sort(unique(deaths$Age))
+years <- sort(unique(deaths$Year))
+#extraction des dimensions 
+
+Dxt <- matrix(
+  NA,
+  nrow = length(ages),
+  ncol = length(years),
+  dimnames = list(ages, years)
+)
+
+
+Ext <- matrix(
+  NA,
+  nrow = length(ages),
+  ncol = length(years),
+  dimnames = list(ages, years)
+)
+#creation des matrices vides
+
+for(a in ages){
+  for(y in years){
+    d_val <- deaths$Total[deaths$Age == a & deaths$Year == y]
+    e_val <- expo$Total[expo$Age == a & expo$Year == y]
+    Dxt[as.character(a), as.character(y)] <- ifelse(length(d_val) == 1, d_val, NA)
+    Ext[as.character(a), as.character(y)] <- ifelse(length(e_val) == 1, e_val, NA)
+  }
+  #pour chaque combinaison (age,année) filtre les valeurs deaths$Age == a & deaths$Year == y
+}
+#construit les matrices de décès et d'expositions pour tous les âges et toutes les années.
+```
+
+## Ajustement du modèle StMoMo
+
+Le modèle de Lee-Carter est donné par
+$\log(m_{x,t}) = a_x + b_x k_t + \varepsilon_{x,t}$.
+```{r}
+LC <- lc()#creer un objet representant le modele de Lee-Carter 
+
+fitLC <- fit(
+  LC,
+  Dxt   = Dxt,
+  Ext   = Ext,
+  ages  = ages,
+  years = years
+)#estime les parametres de modeles
+
+summary(fitLC)#fitLC contient notamment : ax bx et kt,les valeurs ajustées,les résidus
+#summary(fitLC) affiche :le type de modèle,le nombre d'âges,le nombre d'années, le nombre d'observations,la qualité de l'ajustement,les contraintes d'identification utilisées
+```
+
+## Paramètre temporel
+
+```{r}
+plot(fitLC)
+```
+
+### Interprétation
+
+Le package StMoMo permet de modéliser l'évolution de la mortalité sur l'ensemble de l'historique observé. Son utilisation permet de respecter les exigences méthodologiques du cours tout en conservant une approche actuarielle simple pour la tarification.
+Le paramètre kt: résume l'évolution globale de la mortalité au cours du temps. Une tendance décroissante de kt indique une amélioration de la longévité et une baisse générale de la mortalité au fil des années.
+Le paramètre ax :représente le niveau moyen de mortalité à chaque âge. Il est faible aux jeunes âges et augmente progressivement avec l'âge.
+Le paramètre bx :mesure la sensibilité de la mortalité aux variations du paramètre temporel kt Les âges pour lesquels bx est élevé sont ceux qui bénéficient le plus des améliorations de la mortalité observées au fil du temps.
+
+# 9 Conclusion
+
+Ce projet a permis :
+
+* d'exploiter les données HMD ;
+* d'estimer les taux de mortalité ;
+* de construire une table actuarielle ;
+* de calculer des valeurs actuelles probables ;
+* de déterminer des primes pures ;
+* de proposer une tarification commerciale.
+
+Les résultats obtenus sont cohérents avec les principes de l'actuariat vie.
+
+# 10 Références
+
+* Human Mortality Database.
+* Brouhns, Denuit et Vermunt (2002).
+* Pitacco, Denuit, Haberman et Olivieri (2009).
+* Dickson, Hardy et Waters (2020).
+* Documentation du package StMoMo.
+* Documentation du package demography.
